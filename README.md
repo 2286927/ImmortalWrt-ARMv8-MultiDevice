@@ -44,18 +44,20 @@
    - 产物命名规则：`<DEVICE_MODEL>_<FIRMWARE_VERSION>_<YYYYMMDDHHMM>_<类型>.<扩展名>`（如 `r68s_..._20261226_1030_...`）；Release tag 形如 `<DEVICE_MODEL>-ImmortalWrt-<版本线>-<版本戳>-<YYYYMMDDHHMMSS>`。
 3. **刷机**：常规设备在 U-Boot/Breed 或系统内 sysupgrade 刷入。BT-R320 首刷流程特殊——先在原厂系统内写入 GPT 分区表与 OpenWrt U-Boot，再经 U-Boot 恢复模式从 PC（静态 `192.168.1.254`，跑 TFTP 服务器如 Tftpd64）自动拉取救援镜像进入临时系统，刷入正式固件。
 
-## 构建缓存（ccache 分组共享）
+## 构建缓存（分组共享，控制在仓库 10 GB 上限内）
 
-四款设备均为 aarch64，按 **目标架构分组共享 ccache** 以缩短二次编译时间（`actions/cache@v5`）：
+四款设备均为 aarch64，缓存全部走 GitHub Actions 自带的 `actions/cache@v5`（单仓 10 GB 免费额度，不引入任何付费或第三方服务）。缓存只是加速手段：未命中或被淘汰只影响**耗时**，不影响产物内容。
 
-| ccache 组 | 成员设备 | 缓存键前缀 |
-|---|---|---|
-| `aarch64_cortex-a53` | Globitel BT-R320、CMCC RAX3000M | `...-ccache-aarch64_cortex-a53` |
-| `aarch64_generic` | R68S、OCTOPUS | `...-ccache-aarch64_generic` |
+| 缓存 | 作用范围 | 键 | 内容 |
+|---|---|---|---|
+| `dl/` 源码包 | 全仓共享 | `dl-<分支>-<年月>` | 上游源码包 tarball |
+| toolchain | 按 target 各自独立 | `tc-<分支>-<target>-<哈希>` | `staging_dir/{host,hostcc,toolchain-*}` + `build_dir/host`（含 rust host） |
+| ccache | 按 ABI 分组 | `...-ccache-aarch64_cortex-a53` / `...-ccache-aarch64_generic` | 编译对象缓存 |
 
-- 同组设备的缓存目录统一为 `~/.cache/ccache`；`ccache.conf` 统一写 `max_size = 2G` 与 `compiler_check = content`（按内容而非时间戳/路径校验），因此跨 runner 复用不会引入错误对象。
-- 下载缓存 `dl/` 全仓共享（键 `dl-<分支>-<年月>`）；工具链缓存仍按 target 各自独立（R68S / OCTOPUS 不共享 target 键），避免跨 target 工具链混用风险。
-- 缓存只是加速手段：缓存未命中只影响耗时，不影响产物正确性；每条线另有构建后校验与升级前预检门禁。
+- **ccache 分组**：`aarch64_cortex-a53` = Globitel BT-R320 + CMCC RAX3000M；`aarch64_generic` = R68S + OCTOPUS。目录统一 `~/.cache/ccache`，`ccache.conf` 为 `max_size = 1G` 与 `compiler_check = content`（按内容而非时间戳/路径校验，跨 runner 复用不会引入错误对象）。
+- **rust host 纳入 toolchain 缓存**：rust 包（LLVM 从源码编译，单次约 67 分钟）是最大耗时项。toolchain 缓存键把 `openwrt/feeds/packages/lang/rust/**` 计入哈希，rust 包与补丁未变时直接命中并跳过重编；变更时自动换键重编。恢复放在「加载配置」（含 diy-part2 对 `rust/Makefile` 的 `sed -i`）之后，命中时按 `.prepared*` → `.configured` → `.built` → `staging_dir/host/stamp/.rust_installed` 顺序重排 mtime，使 `make` 判定该 host 包已构建。
+- **收官清理**：编译成功后删除 `build_dir/target-*`、`build_dir/log`、`tmp`、`logs` 与 `bin/targets/*/*/packages`，并把 `build_dir/host/rustc-*` 裁剪到只剩 stamp 文件（安装产物在 `staging_dir/host`，随 toolchain 缓存保存）——LLVM 构建目录体积巨大，不裁剪会让 toolchain 缓存上传失败（Post 步骤保存缓存失败）。
+- **容量预算**：toolchain 3 个 target 约 4.5–5 GB + dl 约 2.4 GB + ccache 2 组共 2 GB ≈ 9.5 GB，在 10 GB 内；源码/包变更时键变化会自动生成新缓存并淘汰旧缓存。
 
 ## 使用注意
 
