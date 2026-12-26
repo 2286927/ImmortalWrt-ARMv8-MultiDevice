@@ -11,7 +11,7 @@
 | 设备 | 平台 / 目标架构 | 版本线 | 默认 LAN IP | 主机名 | 说明 |
 |---|---|---|---|---|---|
 | Globitel BT-R320 | MediaTek MT7981（Filogic 820）/ `aarch64_cortex-a53` | 25.12 | 172.16.0.1 | Globitel-BT-R320 | eMMC，千兆 |
-| CMCC RAX3000M | MediaTek MT7986（Filogic 830）/ `aarch64_cortex-a53` | 25.12 / 24.10（历史线） | 172.16.7.1 | CMCC-RAX3000M | eMMC 版 |
+| CMCC RAX3000M | MediaTek MT7981B（Filogic 820）/ `aarch64_cortex-a53` | 25.12 / 24.10（历史线） | 172.16.7.1 | CMCC-RAX3000M | eMMC 版 |
 | OCTOPUS | AMLogic S912（ARMv8）/ `aarch64_generic` | 25.12 / 24.10（历史线） | 172.16.7.1 | Octopus | 单网口定制 |
 | R68S | Rockchip RK3568 / `aarch64_generic` | 25.12 / 24.10（历史线） | 172.16.1.1 | R68S | 双 2.5G 网口 |
 
