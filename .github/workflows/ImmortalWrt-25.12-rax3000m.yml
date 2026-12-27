@@ -204,7 +204,10 @@ jobs:
           remove-haskell: true
           remove-codeql: true
           remove-docker-images: true
-          root-reserve-mb: 512
+          # 为 actions/cache 的归档临时文件留 root 余量：实测 cache.tzst 仍写在
+          # /home/runner/work/_temp（root 盘，job env 覆盖 RUNNER_TEMP 对 action 不生效），
+          # 512MB 会被写满导致 dl/ccache 缓存保存失败（ENOSPC）
+          root-reserve-mb: 6144
 
       - name: 检出代码
         uses: actions/checkout@v5
@@ -370,7 +373,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@v5
         with:
-          path: ~/.cache/ccache
+          path: ${{ github.workspace }}/ccache
           key: ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53
           restore-keys: |
             ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53-
@@ -378,7 +381,7 @@ jobs:
       - name: 验证 ccache 缓存
         run: |
           # 1. 检查目录是否存在且有内容
-          if [ -d ~/.cache/ccache ]; then
+          if [ -d ${{ github.workspace }}/ccache ]; then
             echo "缓存目录存在 ✓"
           else
             echo "缓存目录不存在（首次运行正常）"
@@ -386,16 +389,16 @@ jobs:
           fi
 
           # 2. 显示总大小
-          du -sh ~/.cache/ccache || echo "无法读取大小"
+          du -sh ${{ github.workspace }}/ccache || echo "无法读取大小"
 
           # 3. 显示前几个大文件/子目录
-          du -h --max-depth=1 ~/.cache/ccache 2>/dev/null | sort -hr | head -n 8 || true
+          du -h --max-depth=1 ${{ github.workspace }}/ccache 2>/dev/null | sort -hr | head -n 8 || true
 
           # 4. ccache 自己统计的大小
-          ccache -s | grep "Cache size" || echo "ccache 未运行"
+          CCACHE_DIR="${{ github.workspace }}/ccache" ccache -s | grep "Cache size" || echo "ccache 未运行"
 
           # 5. 随机检查一个典型文件
-          find ~/.cache/ccache -type f -name "*.o" -print -quit | xargs -I {} ls -lh {} 2>/dev/null || echo "无 .o 文件（首次编译正常）"
+          find ${{ github.workspace }}/ccache -type f -name "*.o" -print -quit | xargs -I {} ls -lh {} 2>/dev/null || echo "无 .o 文件（首次编译正常）"
 
       - name: 获取源码提交 SHA
         run: |
@@ -646,8 +649,10 @@ jobs:
           echo "=== 启用原生 ccache 支持（CONFIG_CCACHE） ==="
           # 清理配置中可能残留的 ccache 项，统一由本步骤写入
           sed -i '/^CONFIG_CCACHE=/d;/^CONFIG_CCACHE_DIR=/d' .config
-          { echo 'CONFIG_CCACHE=y'; echo 'CONFIG_CCACHE_DIR="/home/runner/.cache/ccache"'; } >> .config
+          { echo 'CONFIG_CCACHE=y'; echo 'CONFIG_CCACHE_DIR="${{ github.workspace }}/ccache"'; } >> .config
 
+          # ccache 数据目录放工作盘（${{ github.workspace }}/ccache）：~/.cache 在 root 盘，
+          # 实测会与 actions/cache 归档抢空间；凭证/配置目录 ~/.config/ccache 极小，留在 home
           # 统一 ccache 配置：容量 1G/组（同组设备共享；配合 rust 纳入 toolchain 缓存，
           # 总缓存控制在仓库 10GB 上限内）
           # + compiler_check=content（按内容而非 mtime/路径校验，跨 runner 命中更稳）
@@ -801,10 +806,10 @@ jobs:
       - name: 查看 ccache 命中率和缓存大小
         run: |
           echo "=== ccache 统计信息 ==="
-          ccache -s || true
+          CCACHE_DIR="${{ github.workspace }}/ccache" ccache -s || true
 
           echo "=== ccache 目录大小 ==="
-          du -sh ~/.cache/ccache || true
+          du -sh ${{ github.workspace }}/ccache || true
 
       - name: 上传编译日志
         if: failure()
@@ -1185,7 +1190,7 @@ jobs:
         if: steps.compile.outputs.status == 'success'
         uses: actions/cache@v5
         with:
-          path: ~/.cache/ccache
+          path: ${{ github.workspace }}/ccache
           key: ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53
 
       - name: 清理旧 Releases
