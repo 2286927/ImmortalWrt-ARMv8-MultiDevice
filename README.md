@@ -24,11 +24,13 @@
 
 | 工作流 | 设备 | 版本线 | 定时（UTC） |
 |---|---|---|---|
-| `ImmortalWrt-25.12-globitel-bt-r320.yml` | Globitel BT-R320 | 25.12 | 周一/周四 06:30 |
-| `ImmortalWrt-25.12-rax3000m.yml` | CMCC RAX3000M | 25.12 | 周一/周四 06:30 |
-| `ImmortalWrt-25.12-octopus.yml` | OCTOPUS | 25.12 | 周一/周四 06:10 |
-| `ImmortalWrt-25.12-r68s.yml` | R68S | 25.12 | 周一/周四 06:20 |
+| `ImmortalWrt-25.12-globitel-bt-r320.yml` | Globitel BT-R320 | 25.12 | 周一/周四 00:10 |
+| `ImmortalWrt-25.12-rax3000m.yml` | CMCC RAX3000M | 25.12 | 周一/周四 13:40 |
+| `ImmortalWrt-25.12-octopus.yml` | OCTOPUS | 25.12 | 周一/周四 04:40 |
+| `ImmortalWrt-25.12-r68s.yml` | R68S | 25.12 | 周一/周四 09:10 |
 | `ImmortalWrt-24.10-*`（3 条，已禁用） | OCTOPUS / R68S / CMCC RAX3000M | 24.10 | — |
+
+> 4 条 25.12 线按 **4h30m 错峰**（UTC 00:10 → 04:40 → 09:10 → 13:40 / 北京时间 08:10 → 12:40 → 17:10 → 21:40）：同 ccache / toolchain 组的设备（BT-R320+RAX3000M、OCTOPUS+R68S）与全仓共享的 `dl/` 不再并发冷启动或互相覆盖缓存，后序线可直接复用前序线刚保存的暖缓存。
 
 另有两条轻量运维工作流：`prune-artifacts.yml`（清理历史 Actions 产物）、`prune-releases.yml`（每周清理历史 Release 并刷新 [RELEASES.md](RELEASES.md)）。
 

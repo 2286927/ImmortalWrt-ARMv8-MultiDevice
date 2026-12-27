@@ -68,7 +68,8 @@ on:
       #   default: true
 
   schedule:
-    - cron: '30 6 * * 1,4'
+    # 与其余 25.12 线按 4h30m 错峰（UTC 00:10/04:40/09:10/13:40），避免共享 dl/toolchain/ccache 键并发冷启动与保存覆盖
+    - cron: '10 0 * * 1,4'
 
 permissions:
   contents: write
