@@ -173,8 +173,18 @@ jobs:
     needs: check-source-updates
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || needs.check-source-updates.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
+    env:
+      # actions/cache / actions/checkout 的临时文件默认落在 RUNNER_TEMP（root 盘 145G，编译后
+      # 只剩几百 MB，实测 Post 保存缓存时报 No space left on device）；重定向到 workspace 的
+      # 100G 工作盘，目录随仓库跟踪（.runner-temp/.gitkeep），checkout 的 git clean 也删不掉。
+      RUNNER_TEMP: ${{ github.workspace }}/.runner-temp
+      TMPDIR: ${{ github.workspace }}/.runner-temp
     name: 编译 ${{ github.event.inputs.device_model || 'globitel-bt-r320' }}
     steps:
+      # 先建目录再 checkout：actions/checkout 会往 RUNNER_TEMP 写 git 凭据临时文件
+      - name: 初始化临时目录（放到工作盘）
+        run: mkdir -p "$RUNNER_TEMP" "$TMPDIR"
+
       - name: 调试信息
         run: |
           echo "DEVICE_MODEL=$DEVICE_MODEL" >> $GITHUB_ENV
@@ -352,12 +362,14 @@ jobs:
           restore-keys: |
             dl-${{ env.REPO_BRANCH }}-
 
+      # 只恢复不自动保存（actions/cache/restore）：否则 restore 阶段会再存一份带 run_id 的
+      # 归档，与下面「保存 ccache 缓存」的组基键产生重复缓存（实测两份并存）
       - name: 恢复 ccache 缓存
         continue-on-error: true
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ~/.cache/ccache
-          key: ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53-${{ github.run_id }}
+          key: ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53
           restore-keys: |
             ${{ env.REPO_PATH }}-${{ env.REPO_BRANCH }}-ccache-aarch64_cortex-a53-
 
@@ -544,14 +556,17 @@ jobs:
         run: |
           touch staging_dir/host/.prepared 2>/dev/null || true
           touch staging_dir/host/.prereq-build 2>/dev/null || true
-          find staging_dir/host/stamp -type f -exec touch {} + 2>/dev/null || true
           find staging_dir/toolchain-* -name ".prepared*" -exec touch {} + 2>/dev/null || true
           find staging_dir/toolchain-* -name ".configured" -exec touch {} + 2>/dev/null || true
           find staging_dir/toolchain-*/stamp -type f -exec touch {} + 2>/dev/null || true
+          # 缓存恢复后 build_dir/host 只剩 stamp 文件：按 .prepared* → .configured → .built
+          # 逐级刷新 mtime（每级 sleep 1），否则 make 会认为 host 工具/rust 仍需重编。
           find build_dir/host -name ".prepared*" -exec touch {} + 2>/dev/null || true
-          # rust host 的构建目录随 toolchain 缓存一起恢复：按依赖顺序重排 stamp 的 mtime
-          # （.prepared* → .configured → .built，逐级 sleep 1 保证严格递增），
-          # 否则 make 认为 rust 需要重编（LLVM 重编约 67 分钟）。
+          sleep 1
+          find build_dir/host -name ".configured" -exec touch {} + 2>/dev/null || true
+          sleep 1
+          find build_dir/host -name ".built" -exec touch {} + 2>/dev/null || true
+          # rust host（LLVM 从源码编译）再单独排一次序，确保其 .built 严格晚于 .configured
           for d in $(ls -d build_dir/host/rustc-* 2>/dev/null | sort); do
             [ -d "$d" ] || continue
             for f in "$d"/.prepared*; do [ -e "$f" ] && touch "$f"; done
@@ -561,6 +576,8 @@ jobs:
             [ -e "$d/.built" ] && touch "$d/.built"
           done
           sleep 1
+          # 最后统一刷新 staging 安装 stamp（含 .rust_installed），保证比 build_dir 的 stamp 更新
+          find staging_dir/host/stamp -type f -exec touch {} + 2>/dev/null || true
           find staging_dir/host/stamp -maxdepth 1 -name '.rust_installed*' -exec touch {} + 2>/dev/null || true
 
       - name: 生成编译配置
@@ -983,27 +1000,25 @@ jobs:
           fi
           echo "Release 创建成功: $RELEASE_TAG"
 
-      # 收官清理：必须压缩缓存体量，否则 toolchain 缓存（含 build_dir/host）会因
-      # rustc 的 LLVM 构建目录体积过大而上传失败，导致 Post 步骤保存缓存失败。
-      # 只删构建中间产物与索引，不动已发布/已上传的固件本体。
+      # 收官清理：必须压缩缓存体量，否则 toolchain 缓存体积过大——Post 阶段 tar/zstd
+      # 既慢又可能把磁盘写爆，导致缓存保存失败。只删构建中间产物与索引，不动已发布的固件。
       - name: 深度清理磁盘（压缩缓存体量，保证 Post 缓存保存可用空间）
         if: steps.compile.outputs.status == 'success'
         run: |
           echo "=== 清理前磁盘 ==="
           df -hT
           cd openwrt
-          du -sh build_dir staging_dir/host 2>/dev/null || true
+          du -sh build_dir staging_dir/host staging_dir/hostcc 2>/dev/null || true
           # 目标构建产物/临时日志无需进缓存
-          rm -rf build_dir/target-* build_dir/log tmp logs
+          rm -rf build_dir/target-* build_dir/log build_dir/hostpkg build_dir/toolchain-* tmp logs
           rm -rf bin/targets/*/*/packages
-          # rust host 构建目录只保留 stamp（安装产物在 staging_dir/host，已随 toolchain 缓存保存）
-          for d in build_dir/host/rustc-*; do
-            [ -d "$d" ] || continue
-            find "$d" -mindepth 1 -maxdepth 1 \
-              ! -name '.prepared*' ! -name '.configured' ! -name '.built' \
-              -exec rm -rf {} +
-          done
-          du -sh build_dir staging_dir/host 2>/dev/null || true
+          # toolchain 缓存仅需：staging_dir/* 安装产物 + build_dir/host 的 stamp 文件；
+          # 删除 build_dir/host 下所有非 stamp 普通文件（LLVM/rust 等构建目录巨大，实测清理后
+          # build_dir 仍有 ~12G，会把缓存撑爆）
+          find build_dir/host -type f \
+            ! -name '.prepared*' ! -name '.configured' ! -name '.built' -delete 2>/dev/null || true
+          find build_dir/host -type l -delete 2>/dev/null || true
+          du -sh build_dir staging_dir/host staging_dir/hostcc 2>/dev/null || true
           echo "=== 清理后磁盘 ==="
           df -hT
 

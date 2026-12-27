@@ -46,18 +46,19 @@
 
 ## 构建缓存（分组共享，控制在仓库 10 GB 上限内）
 
-四款设备均为 aarch64，缓存全部走 GitHub Actions 自带的 `actions/cache@v5`（单仓 10 GB 免费额度，不引入任何付费或第三方服务）。缓存只是加速手段：未命中或被淘汰只影响**耗时**，不影响产物内容。
+四款设备均为 aarch64，缓存全部走 GitHub Actions 自带的 `actions/cache`（单仓 10 GB 免费额度，不引入任何付费或第三方服务）。缓存只是加速手段：未命中或被淘汰只影响**耗时**，不影响产物内容。
 
 | 缓存 | 作用范围 | 键 | 内容 |
 |---|---|---|---|
 | `dl/` 源码包 | 全仓共享 | `dl-<分支>-<年月>` | 上游源码包 tarball |
-| toolchain | 按 target 各自独立 | `tc-<分支>-<target>-<哈希>` | `staging_dir/{host,hostcc,toolchain-*}` + `build_dir/host`（含 rust host） |
+| toolchain | 按 target 各自独立 | `tc-<分支>-<target>-<哈希>` | `staging_dir/{host,hostcc,toolchain-*}` 安装产物 + `build_dir/host` 的 stamp 文件 |
 | ccache | 按 ABI 分组 | `...-ccache-aarch64_cortex-a53` / `...-ccache-aarch64_generic` | 编译对象缓存 |
 
-- **ccache 分组**：`aarch64_cortex-a53` = Globitel BT-R320 + CMCC RAX3000M；`aarch64_generic` = R68S + OCTOPUS。目录统一 `~/.cache/ccache`，`ccache.conf` 为 `max_size = 1G` 与 `compiler_check = content`（按内容而非时间戳/路径校验，跨 runner 复用不会引入错误对象）。
-- **rust host 纳入 toolchain 缓存**：rust 包（LLVM 从源码编译，单次约 67 分钟）是最大耗时项。toolchain 缓存键把 `openwrt/feeds/packages/lang/rust/**` 计入哈希，rust 包与补丁未变时直接命中并跳过重编；变更时自动换键重编。恢复放在「加载配置」（含 diy-part2 对 `rust/Makefile` 的 `sed -i`）之后，命中时按 `.prepared*` → `.configured` → `.built` → `staging_dir/host/stamp/.rust_installed` 顺序重排 mtime，使 `make` 判定该 host 包已构建。
-- **收官清理**：编译成功后删除 `build_dir/target-*`、`build_dir/log`、`tmp`、`logs` 与 `bin/targets/*/*/packages`，并把 `build_dir/host/rustc-*` 裁剪到只剩 stamp 文件（安装产物在 `staging_dir/host`，随 toolchain 缓存保存）——LLVM 构建目录体积巨大，不裁剪会让 toolchain 缓存上传失败（Post 步骤保存缓存失败）。
-- **容量预算**：toolchain 3 个 target 约 4.5–5 GB + dl 约 2.4 GB + ccache 2 组共 2 GB ≈ 9.5 GB，在 10 GB 内；源码/包变更时键变化会自动生成新缓存并淘汰旧缓存。
+- **缓存临时归档定向到工作盘**：`actions/cache` 的 `cache.tzst` 默认写在 `RUNNER_TEMP`（root 盘 145 GB，编译结束后只剩几百 MB，实测 Post 阶段 `tar`/`zstd` 直接 `No space left on device`，dl 与 toolchain 缓存一条都没保存）。四条 25.12 线的 `build` job 把 `RUNNER_TEMP` / `TMPDIR` 指向 `${{ github.workspace }}/.runner-temp`（目录由仓库跟踪的 `.runner-temp/.gitkeep` 保证存在，首步再 `mkdir -p` 兜底），临时归档改写到 100 GB 工作盘。
+- **toolchain 缓存只留必要内容**：`staging_dir/{host,hostcc,toolchain-*}` 安装产物 + `build_dir/host` 下**仅**保留 stamp（`.prepared*` / `.configured` / `.built`）。收官清理删除 `build_dir/target-*`、`build_dir/hostpkg`、`build_dir/toolchain-*`、`build_dir/log`、`tmp`、`logs`、`bin/targets/*/*/packages`，并删掉 `build_dir/host` 里所有非 stamp 普通文件与符号链接（LLVM/rust 构建目录即使裁掉 rustc 子目录后仍占约 12 GB），否则缓存既超预算又上传极慢。
+- **ccache 分组**：`aarch64_cortex-a53` = Globitel BT-R320 + CMCC RAX3000M；`aarch64_generic` = R68S + OCTOPUS。目录统一 `~/.cache/ccache`，`ccache.conf` 为 `max_size = 1G` 与 `compiler_check = content`（按内容而非时间戳/路径校验，跨 runner 复用不会引入错误对象）。恢复用 `actions/cache/restore@v5`（只恢复、不自动保存）配合组基键，避免一次运行里同时出现 `<基键>` 与 `<基键>-<run_id>` 两份重复归档；保存仍由「保存 ccache 缓存」步骤完成。
+- **rust host 纳入 toolchain 缓存**：rust 包（LLVM 从源码编译，单次约 67 分钟）是最大耗时项。toolchain 缓存键把 `openwrt/feeds/packages/lang/rust/**` 计入哈希，rust 包与补丁未变时直接命中并跳过重编；变更时自动换键重编。恢复放在「加载配置」（含 diy-part2 对 `rust/Makefile` 的 `sed -i`）之后；命中时先按 `.prepared*` → `.configured` → `.built`（逐级 `sleep 1`）重排 `build_dir/host` 全部 stamp 的 mtime，再单独重排 `build_dir/host/rustc-*`，最后统一 touch `staging_dir/host/stamp/*`（含 `.rust_installed`），使 `make` 判定这些 host 包已构建、已安装。
+- **容量预算**：仍以单仓 10 GB 为上限目标（toolchain 3 个 target + `dl/` 约 2.4 GB + ccache 2 组共 2 GB）；缓存被淘汰或未命中只会让下次构建重新生成，不影响产物。
 
 ## 使用注意
 
