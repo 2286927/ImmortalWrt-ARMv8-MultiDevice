@@ -177,9 +177,10 @@ jobs:
       release_tag: ${{ steps.tag.outputs.RELEASE_TAG }}
     runs-on: ubuntu-24.04
     env:
-      # actions/cache / actions/checkout 的临时文件默认落在 RUNNER_TEMP（root 盘 145G，编译后
-      # 只剩几百 MB，实测 Post 保存缓存时报 No space left on device）；重定向到 workspace 的
-      # 100G 工作盘，目录随仓库跟踪（.runner-temp/.gitkeep），checkout 的 git clean 也删不掉。
+      # RUNNER_TEMP/TMPDIR 只影响普通命令与 checkout 的临时文件（落到 100G 工作盘，避免占 root）；
+      # 注意 actions/cache 的归档 cache.tzst 不受此覆盖，实测仍写 root 盘的 /home/runner/work/_temp
+      # （Post 保存缓存的空间由「扩大磁盘空间」的 temp-reserve-mb 保底）。目录随仓库跟踪
+      # （.runner-temp/.gitkeep），checkout 的 git clean 也删不掉。
       RUNNER_TEMP: ${{ github.workspace }}/.runner-temp
       TMPDIR: ${{ github.workspace }}/.runner-temp
     name: 编译 ${{ github.event.inputs.device_model || 'octopus' }}
@@ -206,9 +207,12 @@ jobs:
           remove-haskell: true
           remove-codeql: true
           remove-docker-images: true
-          # 为 actions/cache 的归档临时文件留 root 余量：实测 cache.tzst 仍写在
-          # /home/runner/work/_temp（root 盘，job env 覆盖 RUNNER_TEMP 对 action 不生效），
-          # 512MB 会被写满导致 dl/ccache 缓存保存失败（ENOSPC）
+          # root 余量口径（实测）：本 runner 的 /mnt 与 / 同属根文件系统，maximize-build-space 依次建
+          # /pv.img（按 root-reserve-mb）与 /mnt/tmp-pv.img（按 temp-reserve-mb），后者把前者预留的
+          # root 空间几乎吃光——root-reserve-mb 取 512 / 6144 / 10240 时 action 结束时 / 都只剩 ~100MB，
+          # 单靠 root-reserve-mb 无效。Post 缓存归档（cache.tzst 写 /home/runner/work/_temp）的
+          # 可用空间 ≈ temp-reserve-mb(3GB) + 「清理磁盘空间」释放预装软件(~3.5GB) ≈ 6.5GB。
+          temp-reserve-mb: 3072
           root-reserve-mb: 6144
 
       - name: 检出代码
@@ -609,17 +613,23 @@ jobs:
           { echo 'CONFIG_CCACHE=y'; echo 'CONFIG_CCACHE_DIR="${{ github.workspace }}/ccache"'; } >> .config
 
           # ccache 数据目录放工作盘（${{ github.workspace }}/ccache）：~/.cache 在 root 盘，
-          # 实测会与 actions/cache 归档抢空间；凭证/配置目录 ~/.config/ccache 极小，留在 home
+          # 实测会与 actions/cache 归档抢空间。
+          # ⚠️ 设了 CONFIG_CCACHE_DIR(=CCACHE_DIR) 后 ccache 只读 $CCACHE_DIR/ccache.conf，不再读
+          # ~/.config/ccache/ccache.conf——实测 M7 run 的 ccache -s 显示默认 5.0 GiB 上限，
+          # 说明只写 home 的配置根本没生效；故两处都写，双保险。
           # 统一 ccache 配置：容量 1G/组（同组设备共享；配合 rust 纳入 toolchain 缓存，
           # 总缓存控制在仓库 10GB 上限内）
           # + compiler_check=content（按内容而非 mtime/路径校验，跨 runner 命中更稳）
-          mkdir -p ~/.config/ccache
+          mkdir -p "${{ github.workspace }}/ccache" ~/.config/ccache
+          printf 'max_size = 1G\ncompiler_check = content\n' > "${{ github.workspace }}/ccache/ccache.conf"
           printf 'max_size = 1G\ncompiler_check = content\n' > ~/.config/ccache/ccache.conf
 
           echo "=== 当前 ccache 配置 ==="
           grep -n "CONFIG_CCACHE" .config || echo "❌ ccache 配置写入失败"
           echo "=== defconfig 后写入确认 ==="
           grep -E "^CONFIG_CCACHE" .config || echo "❌ ccache 配置写入失败"
+          echo "=== ccache 实际生效配置（自证：应为 max_size = 1G / compiler_check = content） ==="
+          CCACHE_DIR="${{ github.workspace }}/ccache" ccache -p | grep -E "max_size|compiler_check" || true
 
 
       - name: 下载源码包
